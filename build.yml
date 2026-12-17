@@ -1,0 +1,16 @@
+name: Build VST3
+on: [push, workflow_dispatch]
+jobs:
+  win:
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        arch: [x64, Win32]
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -G "Visual Studio 17 2022" -A ${{ matrix.arch }}
+      - run: cmake --build build --config Release --target Fantasy_VST3 --parallel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fantasy-VST3-${{ matrix.arch }}
+          path: build/Fantasy_artefacts/Release/VST3
