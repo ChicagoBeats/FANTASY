@@ -2,6 +2,8 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_dsp/juce_dsp.h>
 #include "Presets.h"
+#include "Models.h"
+#include <map>
 class FantasyProcessor : public juce::AudioProcessor {
 public:
   FantasyProcessor();
@@ -35,10 +37,12 @@ public:
   std::shared_ptr<juce::AudioBuffer<float>> sample;   // loaded one-shot (.wav .ogg .mp3 .flac .aif)
   double sampleSr = 44100; juce::String samplePath;
   bool loadSample(const juce::File& f);
+  std::shared_ptr<std::vector<float>> rendered(int e, float fr, float vel, float dec, float fa, uint32_t sd);
 private:
   void buildTable();
   juce::Synthesiser synth;
-  juce::Reverb reverb;
+  juce::Reverb reverb; juce::dsp::Chorus<float> chorus;
+  std::map<uint64_t, std::shared_ptr<std::vector<float>>> cache;
   juce::dsp::DelayLine<float> delay { 192000 };
   uint64_t tableKey = ~0ull;
   double sampleRate = 44100;
