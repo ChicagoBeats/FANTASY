@@ -10,9 +10,11 @@ static juce::AudioProcessorValueTreeState::ParameterLayout createLayout() {
   f("rel","Release",.3f); f("spread","Spread",.4f); f("rv","Reverb",.3f); f("dlm","Delay Mix",0.f); f("dlt","Delay Time",.3f);
   f("dlf","Delay Feedback",.3f); f("vol","Volume",.7f);
   p.push_back(std::make_unique<juce::AudioParameterChoice>(Pid{"eng",1}, "Engine",
-    juce::StringArray{"Analog","FM Tine","FM Bell","FM Bass","Additive","Drawbar","Ensemble","Vowel","Wavetable","Hybrid"}, 0));
+    juce::StringArray{"Analog","FM Tine","FM Bell","FM Bass","Additive","Drawbar","Ensemble","Vowel","Wavetable","Hybrid","Sample"}, 0));
   p.push_back(std::make_unique<juce::AudioParameterChoice>(Pid{"wave",1}, "Wave", juce::StringArray{"Saw","Square","Triangle","Sine"}, 0));
   p.push_back(std::make_unique<juce::AudioParameterInt>(Pid{"oct",1}, "Octave", -2, 2, 0));
+  p.push_back(std::make_unique<juce::AudioParameterBool>(Pid{"sloop",1}, "Loop", true));
+  f("sstart","Sample Start",0.f); f("send","Sample End",1.f);
   return { p.begin(), p.end() };
 }
 struct FantasySound : juce::SynthesiserSound { bool appliesToNote(int) override { return true; } bool appliesToChannel(int) override { return true; } };
@@ -30,6 +32,10 @@ public:
     level = vel * (1.f - hum * rnd.nextFloat() * .4f); spread = sp;
     float f = 440.f * std::pow(2.f, (midi - 69 + oct * 12) / 12.f), det = 3.f + sp * 25.f; const float d[3] = {-1.f, 1.f, 0.f};
     fp::Rng R((int64_t) proc.seed.load() * 17 + eng);
+    smp = std::atomic_load(&proc.sample); sloop = proc.param("sloop") > .5f;
+    useSmp = eng == 10 && smp && smp->getNumSamples() > 1;
+    if (useSmp) { double len = smp->getNumSamples(); sstart = proc.param("sstart") * len; send = juce::jmax(sstart + 2.0, proc.param("send") * len);
+      pos = sstart; rate = (double) f / 261.6256 * proc.sampleSr / sr; }
     if (eng == 2) { static const float rr[4] = {3.5f, 2.76f, 5.19f, 1.4f}; ra = rr[(int) (R.next() * 4)]; ix = 2.5f + R.next() * 3.f; }
     else if (eng == 3) { ra = 1.f; ix = 1.2f + R.next(); }
     else { ra = R.next() < .5f ? 1.f : 2.f; ix = .8f + R.next() * 1.8f; }
@@ -53,22 +59,31 @@ public:
       float env = adsr.getNextSample();
       if (!adsr.isActive()) { clearCurrentNote(); break; }
       if ((cc++ & 31) == 0) { float fq = juce::jlimit(40.f, 19000.f, baseCut * std::pow(2.f, fenv * 4.f * env)); lp[0].setCutoffFrequency(fq); lp[1].setCutoffFrequency(fq); }
-      float o[3];
-      for (int k = 0; k < 3; ++k) {
-        if (eng >= 1 && eng <= 3) { float beta = ix / ra * (.12f + .88f * fmEnv);
-          o[k] = std::sin(tp * ph[k] + beta * std::sin(tp * mph[k])); mph[k] += inc[k] * ra; if (mph[k] >= 1.f) mph[k] -= 1.f; }
-        else { float x = ph[k] * 2048.f; int i0 = (int) x & 2047; float fr = x - std::floor(x);
-          o[k] = proc.table[i0] + (proc.table[(i0 + 1) & 2047] - proc.table[i0]) * fr; }
-        ph[k] += inc[k]; if (ph[k] >= 1.f) ph[k] -= 1.f; }
-      fmEnv *= fmDecay;
-      float l = o[2] * .7f + o[0] * (.5f + .5f * spread) + o[1] * (.5f - .5f * spread);
-      float r = o[2] * .7f + o[1] * (.5f + .5f * spread) + o[0] * (.5f - .5f * spread);
+      float l, r;
+      if (useSmp) {
+        if (pos >= send) { if (sloop) pos = sstart + std::fmod(pos - sstart, send - sstart); else { clearCurrentNote(); break; } }
+        int last = smp->getNumSamples() - 1, i0 = juce::jmin((int) pos, last), i1 = juce::jmin(i0 + 1, last); float fr = (float) (pos - i0);
+        const float* L = smp->getReadPointer(0); const float* R = smp->getReadPointer(smp->getNumChannels() > 1 ? 1 : 0);
+        l = L[i0] + (L[i1] - L[i0]) * fr; r = R[i0] + (R[i1] - R[i0]) * fr; pos += rate;
+      } else {
+        float o[3];
+        for (int k = 0; k < 3; ++k) {
+          if (eng >= 1 && eng <= 3) { float beta = ix / ra * (.12f + .88f * fmEnv);
+            o[k] = std::sin(tp * ph[k] + beta * std::sin(tp * mph[k])); mph[k] += inc[k] * ra; if (mph[k] >= 1.f) mph[k] -= 1.f; }
+          else { float x = ph[k] * 2048.f; int i0 = (int) x & 2047; float fr = x - std::floor(x);
+            o[k] = proc.table[i0] + (proc.table[(i0 + 1) & 2047] - proc.table[i0]) * fr; }
+          ph[k] += inc[k]; if (ph[k] >= 1.f) ph[k] -= 1.f; }
+        fmEnv *= fmDecay;
+        l = o[2] * .7f + o[0] * (.5f + .5f * spread) + o[1] * (.5f - .5f * spread);
+        r = o[2] * .7f + o[1] * (.5f + .5f * spread) + o[0] * (.5f - .5f * spread);
+      }
       l = hp[0].processSample(0, lp[0].processSample(0, l)); r = hp[1].processSample(0, lp[1].processSample(0, r));
-      float amp = env * level * .25f; out.addSample(0, start + i, l * amp); if (nch > 1) out.addSample(1, start + i, r * amp); } }
+      float amp = env * level * (useSmp ? .5f : .25f); out.addSample(0, start + i, l * amp); if (nch > 1) out.addSample(1, start + i, r * amp); } }
 private:
   FantasyProcessor& proc; juce::ADSR adsr; juce::Random rnd;
   juce::dsp::StateVariableTPTFilter<float> lp[2], hp[2];
-  double sr = 44100; int eng = 0; unsigned cc = 0;
+  double sr = 44100, pos = 0, sstart = 0, send = 0, rate = 1; int eng = 0; unsigned cc = 0; bool useSmp = false, sloop = true;
+  std::shared_ptr<juce::AudioBuffer<float>> smp;
   float level = 0, spread = 0, ra = 1, ix = 1, fmDecay = .9999f, fmEnv = 1, baseCut = 1000, fenv = 0, inc[3] {}, ph[3] {}, mph[3] {};
 };
 FantasyProcessor::FantasyProcessor()
@@ -76,7 +91,7 @@ FantasyProcessor::FantasyProcessor()
     apvts(*this, nullptr, "STATE", createLayout()) {
   synth.addSound(new FantasySound());
   for (int i = 0; i < 16; ++i) synth.addVoice(new FantasyVoice(*this));
-  loadPreset(3); }
+  formats.registerBasicFormats(); loadPreset(3); }
 void FantasyProcessor::prepareToPlay(double sr, int bs) {
   sampleRate = sr; synth.setCurrentPlaybackSampleRate(sr);
   for (int i = 0; i < synth.getNumVoices(); ++i) static_cast<FantasyVoice*>(synth.getVoice(i))->prep(sr, bs);
@@ -126,10 +141,19 @@ void FantasyProcessor::randomise(float amt) {
     float cur = rp->getValue(); rp->setValueNotifyingHost(juce::jlimit(0.f, 1.f, cur + (rng.nextFloat() - cur) * amt)); }
   seed = (uint32_t) rng.nextInt(1000000); }
 void FantasyProcessor::getStateInformation(juce::MemoryBlock& d) {
-  auto s = apvts.copyState(); s.setProperty("pid", (juce::int64) presetId.load(), nullptr); s.setProperty("seed", (juce::int64) seed.load(), nullptr);
+  auto s = apvts.copyState(); s.setProperty("pid", (juce::int64) presetId.load(), nullptr); s.setProperty("seed", (juce::int64) seed.load(), nullptr); s.setProperty("spath", samplePath, nullptr);
   if (auto x = s.createXml()) copyXmlToBinary(*x, d); }
 void FantasyProcessor::setStateInformation(const void* p, int n) {
   if (auto x = getXmlFromBinary(p, n)) { auto s = juce::ValueTree::fromXml(*x);
-    if (s.isValid()) { presetId = (int64_t) (juce::int64) s.getProperty("pid", 3); seed = (uint32_t) (juce::int64) s.getProperty("seed", 3); apvts.replaceState(s); } } }
+    if (s.isValid()) { presetId = (int64_t) (juce::int64) s.getProperty("pid", 3); seed = (uint32_t) (juce::int64) s.getProperty("seed", 3); apvts.replaceState(s); auto sp = s.getProperty("spath", "").toString(); if (sp.isNotEmpty() && juce::File(sp).existsAsFile()) loadSample(juce::File(sp)); } } }
+bool FantasyProcessor::loadSample(const juce::File& f) {
+  std::unique_ptr<juce::AudioFormatReader> rd(formats.createReaderFor(f));
+  if (!rd || rd->lengthInSamples < 2) return false;
+  int n = (int) juce::jmin<juce::int64>(rd->lengthInSamples, (juce::int64) (60.0 * rd->sampleRate));
+  auto b = std::make_shared<juce::AudioBuffer<float>>((int) juce::jmin<unsigned>(rd->numChannels, 2u), n);
+  rd->read(b.get(), 0, n, 0, true, true);
+  sampleSr = rd->sampleRate; samplePath = f.getFullPathName(); std::atomic_store(&sample, b);
+  if (auto* pa = apvts.getParameter("eng")) pa->setValueNotifyingHost(pa->convertTo0to1(10.f));
+  return true; }
 juce::AudioProcessorEditor* FantasyProcessor::createEditor() { return new FantasyEditor(*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new FantasyProcessor(); }

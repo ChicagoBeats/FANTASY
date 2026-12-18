@@ -31,6 +31,10 @@ public:
   std::atomic<int64_t> presetId { 3 };
   std::atomic<uint32_t> seed { 3 };
   float table[2048] {};
+  juce::AudioFormatManager formats;
+  std::shared_ptr<juce::AudioBuffer<float>> sample;   // loaded one-shot (.wav .ogg .mp3 .flac .aif)
+  double sampleSr = 44100; juce::String samplePath;
+  bool loadSample(const juce::File& f);
 private:
   void buildTable();
   juce::Synthesiser synth;
