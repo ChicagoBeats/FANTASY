@@ -12,6 +12,6 @@ juce_add_plugin(Fantasy
   PRODUCT_NAME "Fantasy" COPY_PLUGIN_AFTER_BUILD FALSE)
 target_sources(Fantasy PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 # target Windows 7 API level (WINVER 0x0601)
-target_compile_definitions(Fantasy PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 _WIN32_WINNT=0x0601 WINVER=0x0601)
+target_compile_definitions(Fantasy PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_USE_OGGVORBIS=1 _WIN32_WINNT=0x0601 WINVER=0x0601)
 target_link_libraries(Fantasy PRIVATE juce::juce_audio_utils juce::juce_dsp
   juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
